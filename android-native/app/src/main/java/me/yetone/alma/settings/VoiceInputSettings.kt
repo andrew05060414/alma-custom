@@ -88,7 +88,7 @@ enum class DictationEngine(val raw: String) {
         }
 
         var current: DictationEngine
-            get() = entries.firstOrNull { it.raw == stored.value } ?: Alma
+            get() = entries.firstOrNull { it.raw == stored.value } ?: Computer
             set(value) {
                 stored.value = value.raw
                 Defaults.set(defaultsKey, value.raw)

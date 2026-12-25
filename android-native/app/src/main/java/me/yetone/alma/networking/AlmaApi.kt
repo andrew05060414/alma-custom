@@ -545,6 +545,20 @@ class AlmaApi(val backend: Backend, val scope: String? = null, disk: DiskCache? 
     suspend fun transcribe(wav: ByteArray): String =
         check(backend.request("POST", "/api/speech/transcribe", mapOf("content-type" to "audio/wav"), wav)).json?.get("text")?.string.orEmpty()
 
+    /** [transcribe] by the voice gateway on the computer, both tracks: null
+     *  when it isn't there or the recording is longer than the call takes
+     *  (`POST /api/speech/test`, which uses the config it is sent and leaves
+     *  the computer's own voice settings alone). */
+    suspend fun transcribeDualTrack(wav: ByteArray): String? {
+        if (wav.size > 3_600_000) return null
+        val r = check(backend.post("/api/speech/test", JsonValue.of(
+            "provider" to "openai-compatible",
+            "config" to JsonValue.of("baseUrl" to "http://127.0.0.1:18190/v1", "sttModel" to "dual-transcribe"),
+            "audio" to java.util.Base64.getEncoder().encodeToString(wav),
+        ))).json
+        return r?.get("text")?.string?.takeIf { r["ok"]?.bool == true }
+    }
+
     data class PromptOptimizeResult(val prompt: String, val model: String? = null)
 
     /** Rewrites a composer draft prompt via POST /api/prompt/optimize. */

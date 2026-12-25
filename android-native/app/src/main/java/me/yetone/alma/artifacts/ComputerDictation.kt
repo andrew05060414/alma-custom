@@ -52,7 +52,17 @@ fun wavOf(pcm: ByteArray, rate: Int = Rescorer.RATE): ByteArray =
  *  its recognizers do better with all of a sentence than with its parts. */
 class ComputerReader(
     private val transcribe: suspend (ByteArray) -> String = { wav ->
-        (ComputerSpeech.api ?: throw IllegalStateException("Not connected to the computer.")).transcribe(wav)
+        val api = ComputerSpeech.api ?: throw IllegalStateException("Not connected to the computer.")
+        // A gateway that hangs leaves time for the computer's own service.
+        val dual = try {
+            withTimeoutOrNull(DUAL_MS) { api.transcribeDualTrack(wav) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.app.info("dictation: both tracks failed: ${e.message}")
+            null
+        }
+        dual ?: api.transcribe(wav)
     },
     private val log: (String) -> Unit = { Log.app.error(it) },
 ) : Rereader {
@@ -106,7 +116,8 @@ class ComputerReader(
     companion object {
         /** A long recording over the relay, read by a cloud model, takes
          *  this long at worst; the words from the phone wait on it. */
-        const val LIMIT_MS = 25_000L
+        const val LIMIT_MS = 45_000L
+        private const val DUAL_MS = 30_000L
     }
 }
 
