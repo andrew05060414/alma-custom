@@ -542,6 +542,8 @@ func (snap *snapshot) boards() []Board {
 	out := []Board{snap.board(AllBoard, "Multica")}
 	for _, p := range snap.projects {
 		if b := snap.board(p.ID, p.Title); b.Counts.Todo+b.Counts.Doing+b.Counts.Review > 0 {
+			// The sidebar badge adds up every board, and AllBoard has these cards already.
+			b.Counts.NeedsYou = 0
 			out = append(out, b)
 		}
 	}

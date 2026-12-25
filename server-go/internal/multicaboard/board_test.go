@@ -236,6 +236,9 @@ func TestBoardsAndCards(t *testing.T) {
 	if got := dig(boards[0], "counts"); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("counts %v, want %v", got, want)
 	}
+	if got := dig(boards[1], "counts", "needsYou"); got != 0.0 {
+		t.Errorf("the project board counts a waiting card a second time: %v", got)
+	}
 
 	_, v = call("GET", "/api/boards/Antiochus", nil)
 	var ids, seen []string
