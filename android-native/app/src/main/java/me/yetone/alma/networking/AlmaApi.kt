@@ -539,6 +539,12 @@ class AlmaApi(val backend: Backend, val scope: String? = null, disk: DiskCache? 
     suspend fun polishDictation(text: String): String =
         check(backend.post("/api/dictation/polish", JsonValue.of("text" to text))).json?.get("text")?.string.orEmpty()
 
+    /** What was said in a WAV recording, by the speech service picked in the
+     *  computer's Settings → Voice (`POST /api/speech/transcribe`); an error
+     *  when none is. */
+    suspend fun transcribe(wav: ByteArray): String =
+        check(backend.request("POST", "/api/speech/transcribe", mapOf("content-type" to "audio/wav"), wav)).json?.get("text")?.string.orEmpty()
+
     data class PromptOptimizeResult(val prompt: String, val model: String? = null)
 
     /** Rewrites a composer draft prompt via POST /api/prompt/optimize. */

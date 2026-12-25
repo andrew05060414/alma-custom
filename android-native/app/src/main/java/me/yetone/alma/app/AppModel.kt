@@ -618,6 +618,7 @@ class AppModel {
         }
         val api = AlmaApi(b, pairing.id)
         this.api = api
+        me.yetone.alma.artifacts.ComputerSpeech.api = api
         val socket = ThreadSocket(b)
         this.socket = socket
         status = ConnectionStatus.Connecting
@@ -835,6 +836,7 @@ class AppModel {
         route = null
         road = null
         api = null
+        me.yetone.alma.artifacts.ComputerSpeech.api = null
         // The conversations stay with their computer: what was still on its
         // way there is held in its outbox and goes out when it is back on
         // screen (ThreadModel.detach), never to the computer switched to.
