@@ -2,10 +2,17 @@
 // (ALMA_DEV_SCREEN=settings; =toolmodel and =translationmodel open the page a
 // background model is picked on). ALMA_DEV_MODELS=agents: only agents, which
 // can't run one; =many: a provider with a few hundred models.
+// ALMA_DEV_SHEET=window: the sheet as a window of its own, as over another
+// window or with a hardware keyboard.
 package me.yetone.alma.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
 import me.yetone.alma.networking.Backend
 import me.yetone.alma.networking.BackendSocket
 import me.yetone.alma.networking.HttpResponse
@@ -21,7 +28,13 @@ internal fun DevSettingsSurface(app: AppModel) {
         app.devUseBackend(computer)
         me.yetone.alma.chat.LiveTranslator.attach(computer)
     }
-    me.yetone.alma.settings.SettingsView(app) {}
+    // Once the page has the focus, as when a person opens it: before that
+    // every sheet is a window of its own (PageLayers).
+    var opened by remember { mutableStateOf(DevFlags.env("ALMA_DEV_SHEET") == "window") }
+    var closed by remember { mutableStateOf(false) }
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) { if (focused) opened = true }
+    if (opened && !closed) me.yetone.alma.settings.SettingsView(app) { closed = true }
 }
 
 /** Keeps the settings as the computer does: a PUT is merged in, group by
@@ -37,18 +50,35 @@ private class DevSettingsComputer(private val mode: String) : Backend {
     override suspend fun request(method: String, path: String, headers: Map<String, String>, body: ByteArray?): HttpResponse {
         val answer: Any = when ("$method ${path.substringBefore('?')}") {
             "GET /api/settings" -> settings
+            "GET /api/handoff/tool-approvals/grants" -> mapOf(
+                "threadIds" to emptyList<String>(), "modes" to emptyMap<String, Any?>(), "asks" to true,
+                "defaultMode" to ((settings["security"] as? Map<*, *>)?.get("defaultToolMode")?.let { (it as? JsonValue)?.string ?: it } ?: "ask"),
+            )
             "PUT /api/settings" -> {
+                // ALMA_DEV_SETTINGS_FAIL: a computer that takes no change.
+                if (DevFlags.env("ALMA_DEV_SETTINGS_FAIL") == "1") throw me.yetone.alma.networking.ApiError(500, "The disk is full")
                 JsonValue.parse(body!!.decodeToString())!!.obj.orEmpty().forEach { (group, v) ->
                     settings[group] = v.obj?.let { (settings[group] as? Map<*, *>).orEmpty() + it } ?: v
                 }
                 settings
             }
             "GET /api/models" -> mapOf("data" to models())
+            "GET /api/cards/shares" -> mapOf("shares" to listOf(
+                sharedPage("q3", "Quarterly metrics", views = 12, passcode = true, expires = "2027-01-15T12:00:00Z", current = "2"),
+                sharedPage("trip", "Kyoto trip plan", views = 1),
+            ))
+            "GET /api/cards/config" -> mapOf("shareServerUrl" to "https://cards.example.com", "defaultShareServerUrl" to "https://share.alma.now", "hasToken" to true)
             "GET /api/translate/live/model" -> mapOf("model" to "openai:gpt-5.5-mini", "from" to "toolModelAuto", "label" to "GPT-5.5 mini")
             else -> return HttpResponse(404, emptyMap(), ByteArray(0))
         }
         return HttpResponse(200, mapOf("content-type" to "application/json"), JsonValue.wrap(answer).encoded())
     }
+
+    private fun sharedPage(slug: String, title: String, views: Int, passcode: Boolean = false, expires: String = "", current: String = "1") = mapOf(
+        "sourceKey" to slug, "cardId" to slug, "slug" to slug, "title" to title, "shareUrl" to "https://cards.example.com/s/$slug",
+        "visibility" to if (passcode) "passcode" else "unlisted", "viewCount" to views, "expiresAt" to expires,
+        "publishedHash" to "1", "currentHash" to current,
+    )
 
     private fun models(): List<Map<String, String>> {
         fun of(provider: String, name: String, type: String, vararg models: Pair<String, String>) =
