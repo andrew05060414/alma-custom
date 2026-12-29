@@ -36,6 +36,7 @@ import me.yetone.alma.support.sharedStateOf
 
 enum class DictationEngine(val raw: String) {
     Alma("alma"),
+    Computer("computer"),
     System("system"),
     Streaming("streaming"),
     SenseVoice("senseVoice"),
@@ -45,6 +46,7 @@ enum class DictationEngine(val raw: String) {
     val title: String
         get() = when (this) {
             Alma -> "Alma"
+            Computer -> "Your computer"
             System -> "System"
             Streaming -> "Paraformer"
             SenseVoice -> "SenseVoice"
@@ -55,6 +57,7 @@ enum class DictationEngine(val raw: String) {
     val subtitle: String
         get() = when (this) {
             Alma -> "On this device. Words appear as you speak; SenseVoice re-reads them when you finish."
+            Computer -> "The recording goes to your computer when you finish, and its own speech service writes the words. Set that up in its Settings → Voice."
             System -> "Your phone's own recognizer, in its language. Nothing to set up."
             Streaming -> "On this device. Chinese and English, typed as you speak; punctuated at each pause."
             SenseVoice -> "On this device. Chinese, English, Japanese, Korean and Cantonese, mixed freely."
@@ -68,7 +71,7 @@ enum class DictationEngine(val raw: String) {
     /** The models an on-device engine needs, downloaded from Settings. */
     val models: List<ASRModel>
         get() = when (this) {
-            System, Doubao -> emptyList()
+            Computer, System, Doubao -> emptyList()
             Streaming -> listOf(ASRModel.paraformer, ASRModel.punctuation)
             Alma, SenseVoice -> listOf(ASRModel.senseVoice)
             FireRed -> listOf(ASRModel.fireRed, ASRModel.punctuation)
@@ -85,7 +88,7 @@ enum class DictationEngine(val raw: String) {
         }
 
         var current: DictationEngine
-            get() = entries.firstOrNull { it.raw == stored.value } ?: Alma
+            get() = entries.firstOrNull { it.raw == stored.value } ?: Computer
             set(value) {
                 stored.value = value.raw
                 Defaults.set(defaultsKey, value.raw)

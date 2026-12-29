@@ -1004,6 +1004,19 @@ fun ComposerView(model: ThreadModel, placeholder: String? = null, more: () -> Li
         runCatching { focusRequester.requestFocus() }
     }
 
+    /** After [dictation]'s finish: the computer didn't write the words down,
+     *  so nothing came, or the phone's did. */
+    fun noteComputerFailure() {
+        val failed = dictation.state as? me.yetone.alma.artifacts.Dictation.State.Failed
+        if (failed != null) {
+            holdNote = failed.message
+            dictation.dismissFailure()
+            Haptics.notify(Haptics.Notify.Error)
+        } else if (dictation.fellBack) {
+            holdNote = me.yetone.alma.artifacts.ComputerSpeech.FELL_BACK
+        }
+    }
+
     /** The words as the panel's Polish left them (null: it couldn't; the
      *  words as said) go into the field to look over, as Edit puts them. */
     fun placePolished(polished: String?) {
@@ -1031,6 +1044,7 @@ fun ComposerView(model: ThreadModel, placeholder: String? = null, more: () -> Li
             val words = dictation.finish()
             dictation.takeRecording()?.file?.delete()
             if (hold != HoldPhase.Sending) return@launch
+            noteComputerFailure()
             if (words.isEmpty()) { hold = null; return@launch }
             holdSettled = words
             holdPolishing = true
@@ -1089,6 +1103,7 @@ fun ComposerView(model: ThreadModel, placeholder: String? = null, more: () -> Li
                     val rec = dictation.takeRecording()
                     if (hold != HoldPhase.Sending) { rec?.file?.delete(); return@launch }
                     hold = null
+                    noteComputerFailure()
                     // Nothing heard, nothing sent; a short one may have
                     // been after Paste.
                     if (words.isEmpty()) {
@@ -1113,6 +1128,7 @@ fun ComposerView(model: ThreadModel, placeholder: String? = null, more: () -> Li
                     dictation.takeRecording()?.file?.delete()
                     if (hold != HoldPhase.Sending) return@launch
                     hold = null
+                    noteComputerFailure()
                     if (words.isEmpty()) return@launch
                     text = withHeard(words)
                     heldWords = true
@@ -1664,6 +1680,7 @@ fun ComposerView(model: ThreadModel, placeholder: String? = null, more: () -> Li
                         val typed = text.trim()
                         text = if (typed.isEmpty()) words else "$typed $words"
                         refocus += 1
+                        noteComputerFailure()
                     },
                     modifier = Modifier.fillMaxWidth().height(36.dp),
                     sendSymbol = "checkmark",

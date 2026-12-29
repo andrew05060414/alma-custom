@@ -1,0 +1,246 @@
+name: Sync Upstream (yetone/alma)
+
+# 重要前提：GitHub Actions 的 schedule 定时触发只读取仓库“默认分支”上的 workflow！
+# 目前 andrew05060414/alma-multica 的 default_branch 是 `upstream`（原样镜像，需保持 fast-forward）。
+# 请先在 GitHub 仓库 Settings -> General -> Default branch 切换为 `voice-computer`（或 `multica-board`），
+# 并把本文件提交到该默认分支，定时任务才会生效。
+
+on:
+  schedule:
+    # 每 6 小时同步一次（避开整点高峰，UTC）
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅检查合并冲突与 Go 单测，不推送分支也不触发构建'
+        required: false
+        default: false
+        type: boolean
+      build_after_sync:
+        description: '无冲突且有新提交时触发自用打包 workflow'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: sync-upstream-alma
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/yetone/alma.git
+  UPSTREAM_BRANCH: main
+  MIRROR_BRANCH: upstream
+  # 依赖顺序：yetone/alma@main -> upstream -> multica-board -> voice-computer
+  # 任一步冲突或单测失败立即中止，绝不强推、绝不触发发包。
+  BOARD_BRANCH: multica-board
+  VOICE_BRANCH: voice-computer
+
+jobs:
+  sync:
+    # 默认用 ubuntu-latest；若 GitHub Actions 额度/账单受限，可在仓 Variables 设 SYNC_RUNNER=ci-oracle
+    runs-on: ${{ vars.SYNC_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+          # 若需触发其他 workflow 或使用受保护分支，配置 secret SYNC_PAT；
+          # 仅做同步、开 issue 和调用 workflow_dispatch 时，默认 GITHUB_TOKEN 即可。
+          token: ${{ secrets.SYNC_PAT || github.token }}
+
+      - name: Setup Go (for multica-board smoke test)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server-go/go.mod
+          cache-dependency-path: server-go/go.sum
+
+      - name: Configure Git author
+        run: |
+          git config user.name "andrew-sync-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream main (without tags)
+        id: fetch
+        run: |
+          set -euo pipefail
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "$UPSTREAM_REPO"
+          # --no-tags 极其重要：避免把上游 v* tag 拉进/推进本仓触发上游 release.yml / postmortem-generate.yml
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+
+          OLD_SHA="$(git rev-parse "origin/$MIRROR_BRANCH")"
+          NEW_SHA="$(git rev-parse "upstream/$UPSTREAM_BRANCH")"
+          UPSTREAM_VER="$(git show "upstream/$UPSTREAM_BRANCH:package.json" | jq -r '.version')"
+
+          echo "old_sha=$OLD_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$NEW_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_version=$UPSTREAM_VER" >> "$GITHUB_OUTPUT"
+
+          if ! git merge-base --is-ancestor "$OLD_SHA" "$NEW_SHA"; then
+            echo "conflict_summary=origin/$MIRROR_BRANCH ($OLD_SHA) 不是 upstream/$UPSTREAM_BRANCH ($NEW_SHA) 的祖先，历史已分叉，拒绝强推覆盖。" >> "$GITHUB_ENV"
+            exit 1
+          fi
+
+          BEHIND="$(git rev-list --count "$OLD_SHA..$NEW_SHA")"
+          echo "Upstream delta: $OLD_SHA -> $NEW_SHA ($BEHIND commits, version $UPSTREAM_VER)"
+
+      - name: Merge, test, and push (fail-closed, no force push)
+        id: sync
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          UPSTREAM_VER: ${{ steps.fetch.outputs.upstream_version }}
+          OLD_SHA: ${{ steps.fetch.outputs.old_sha }}
+          NEW_SHA: ${{ steps.fetch.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          BOARD_UPDATED=false
+          VOICE_UPDATED=false
+          REPORT=/tmp/sync-conflict.md
+          : > "$REPORT"
+
+          write_conflict() {
+            local target="$1"
+            local label="$2"
+            local files="$3"
+            {
+              echo "### 分支 \`$target\` 合并 \`$label\` 冲突"
+              echo ""
+              echo "冲突文件："
+              while IFS= read -r f; do
+                [ -n "$f" ] && echo "- \`$f\`"
+              done <<< "$files"
+              echo ""
+            } >> "$REPORT"
+          }
+
+          # 1) 本地尝试合并 upstream/$UPSTREAM_BRANCH -> multica-board（暂不 push）
+          git checkout -B "$BOARD_BRANCH" "origin/$BOARD_BRANCH"
+          if ! git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
+            if ! git merge --no-ff --no-edit \
+              -m "sync: merge yetone/alma@$UPSTREAM_BRANCH ($UPSTREAM_VER) into $BOARD_BRANCH [skip ci]" \
+              "upstream/$UPSTREAM_BRANCH"; then
+              FILES="$(git diff --name-only --diff-filter=U | sort)"
+              git merge --abort || true
+              write_conflict "$BOARD_BRANCH" "yetone/alma@$UPSTREAM_BRANCH" "$FILES"
+              exit 1
+            fi
+            BOARD_UPDATED=true
+          else
+            echo "$BOARD_BRANCH already contains upstream/$UPSTREAM_BRANCH"
+          fi
+
+          # 2) 若 multica-board 有变化，先跑 Go 冒烟测试，失败则不 push
+          if [ "$BOARD_UPDATED" = "true" ]; then
+            echo "Running multica-board Go tests before push..."
+            if ! (cd server-go && go test ./internal/multicaboard ./cmd/multica-board); then
+              echo "conflict_summary=\`$BOARD_BRANCH\` 合并成功但 \`go test ./internal/multicaboard ./cmd/multica-board\` 失败，已取消推送。" >> "$GITHUB_ENV"
+              exit 1
+            fi
+          fi
+
+          # 3) 本地尝试合并 multica-board -> voice-computer（暂不 push）
+          git checkout -B "$VOICE_BRANCH" "origin/$VOICE_BRANCH"
+          if ! git merge-base --is-ancestor "$BOARD_BRANCH" HEAD; then
+            if ! git merge --no-ff --no-edit \
+              -m "sync: merge $BOARD_BRANCH ($UPSTREAM_VER) into $VOICE_BRANCH [skip ci]" \
+              "$BOARD_BRANCH"; then
+              FILES="$(git diff --name-only --diff-filter=U | sort)"
+              git merge --abort || true
+              write_conflict "$VOICE_BRANCH" "$BOARD_BRANCH" "$FILES"
+              exit 1
+            fi
+            VOICE_UPDATED=true
+          else
+            echo "$VOICE_BRANCH already contains $BOARD_BRANCH"
+          fi
+
+          echo "board_updated=$BOARD_UPDATED" >> "$GITHUB_OUTPUT"
+          echo "voice_updated=$VOICE_UPDATED" >> "$GITHUB_OUTPUT"
+
+          # 4) 所有合并和测试均通过后，才按顺序无强推 push
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "[dry_run] All checks passed. Would push mirror/board($BOARD_UPDATED)/voice($VOICE_UPDATED)."
+            exit 0
+          fi
+
+          if [ "$OLD_SHA" != "$NEW_SHA" ]; then
+            git push origin "upstream/$UPSTREAM_BRANCH:refs/heads/$MIRROR_BRANCH"
+          fi
+          if [ "$BOARD_UPDATED" = "true" ]; then
+            git push origin "$BOARD_BRANCH:refs/heads/$BOARD_BRANCH"
+          fi
+          if [ "$VOICE_UPDATED" = "true" ]; then
+            git push origin "$VOICE_BRANCH:refs/heads/$VOICE_BRANCH"
+          fi
+
+      - name: Create or update single conflict tracking issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_VER: ${{ steps.fetch.outputs.upstream_version }}
+          UPSTREAM_SHA: ${{ steps.fetch.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          LABEL="upstream-sync-conflict"
+          gh label create "$LABEL" --color "d93f0b" --description "上游同步冲突，需人工处理" 2>/dev/null || true
+
+          BODY_FILE=/tmp/sync-issue-body.md
+          {
+            echo "## 上游同步已自动暂停（未强推、未发包）"
+            echo ""
+            echo "- 目标上游：\`yetone/alma@$UPSTREAM_BRANCH\` (\`${UPSTREAM_VER:-unknown}\`, \`${UPSTREAM_SHA:0:10}\`)"
+            echo "- 运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            if [ -s /tmp/sync-conflict.md ]; then
+              cat /tmp/sync-conflict.md
+            else
+              echo "${conflict_summary:-同步步骤失败，请查看运行日志。}"
+            fi
+            echo "### 人工处理命令"
+            echo '```bash'
+            echo "git fetch origin"
+            echo "git fetch https://github.com/yetone/alma main"
+            echo "git checkout $VOICE_BRANCH   # 若 multica-board 冲突则先切 $BOARD_BRANCH"
+            echo "git merge FETCH_HEAD"
+            echo "# 解冲突并自测通过后（切勿强推）："
+            echo "git push origin HEAD:$VOICE_BRANCH"
+            echo '```'
+          } > "$BODY_FILE"
+
+          EXISTING="$(gh issue list --state open --label "$LABEL" --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file "$BODY_FILE"
+            echo "Updated existing conflict issue #$EXISTING"
+          else
+            gh issue create \
+              --title "上游同步冲突：yetone/alma ${UPSTREAM_VER:-unknown}" \
+              --label "$LABEL" \
+              --body-file "$BODY_FILE"
+          fi
+
+      - name: Dispatch custom release build workflow (when clean & updated)
+        if: >-
+          success() &&
+          inputs.dry_run != true &&
+          inputs.build_after_sync != false &&
+          (steps.sync.outputs.board_updated == 'true' || steps.sync.outputs.voice_updated == 'true')
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+        run: |
+          set -euo pipefail
+          if [ -f .github/workflows/build-custom-release.yml ]; then
+            gh workflow run build-custom-release.yml \
+              --ref "$VOICE_BRANCH" \
+              -f version="${{ steps.fetch.outputs.upstream_version }}"
+            echo "Dispatched build-custom-release.yml for ${{ steps.fetch.outputs.upstream_version }}"
+          else
+            echo "::notice::.github/workflows/build-custom-release.yml 尚未创建，跳过打包触发。"
+          fi

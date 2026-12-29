@@ -257,6 +257,8 @@ object AppUpdate {
 
     /** Main thread. On launch: at most every 12 hours. From Settings: at most every minute. */
     suspend fun check(manual: Boolean = false) {
+        // Our own build: the official APK has another id and key.
+        if (Platform.context.packageName != "me.yetone.alma") return
         available?.let { if (apkFile(it).exists()) ready = true }
         prefetch()
         if (checking) return

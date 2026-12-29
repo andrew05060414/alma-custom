@@ -100,6 +100,16 @@ class Dictation {
     var level by mutableDoubleStateOf(0.0)
         private set
 
+    /** The words may come only after letting go, so none shown yet is no
+     *  sign that nothing was heard. */
+    var wordsAtEnd by mutableStateOf(false)
+        private set
+    /** The last [finish] gave the phone's words, the computer's not having come. */
+    var fellBack = false
+        private set
+    /** There is something to send. */
+    val canFinish: Boolean get() = state == State.Listening && (wordsAtEnd || transcript.trim().isNotEmpty())
+
     val isActive: Boolean get() = state == State.Starting || state == State.Listening || state == State.Finishing
 
     companion object {
@@ -201,6 +211,13 @@ class Dictation {
                 }
                 DoubaoPipe(keys)
             }
+            DictationEngine.Computer -> {
+                if (ComputerSpeech.api == null) {
+                    state = State.Failed("Not connected to the computer.")
+                    return
+                }
+                ComputerSpeech.pipe()
+            }
             DictationEngine.System, DictationEngine.Alma -> if (
                 !SpeechRecognizer.isRecognitionAvailable(Platform.context) ||
                 (engine == DictationEngine.Alma && recognizerFailed && ASRModel.senseVoice.isInstalled)
@@ -236,6 +253,8 @@ class Dictation {
             }
         }
         this.pipe = pipe
+        fellBack = false
+        wordsAtEnd = engine == DictationEngine.Computer
         // The system recognizer listens in its own process, so its audio
         // never reaches the app: with it a hold-to-talk sends words only.
         if (record && pipe !is AudioPipe) {
@@ -334,12 +353,16 @@ class Dictation {
         if (state == State.Listening && pipe != null) {
             state = State.Finishing
             // An engine slow to settle keeps the words already shown.
-            val settled = kotlinx.coroutines.withTimeoutOrNull(SETTLE_TIMEOUT_MS) { pipe.finish() }
+            val settled = kotlinx.coroutines.withTimeoutOrNull(pipe.settleMs) { pipe.finish() }
             if (this.pipe !== pipe || state != State.Finishing) return ""
             if (settled != null) transcript = settled
         }
         val text = transcript.trim()
+        val failure = pipe?.failure
         cancel()
+        if (failure != null) {
+            if (text.isEmpty()) state = State.Failed(failure) else fellBack = true
+        }
         return text
     }
 
@@ -409,6 +432,10 @@ interface DictationPipe {
      *  settle them only after the audio ends; null keeps what was shown.
      *  `stop()` still follows. */
     suspend fun finish(): String? = null
+    /** How long [finish] may take; past it, the words shown are sent. */
+    val settleMs: Long get() = Dictation.SETTLE_TIMEOUT_MS
+    /** Why the better words didn't come, after [finish]. */
+    val failure: String? get() = null
     fun stop()
 }
 
@@ -653,7 +680,7 @@ fun DictationPill(
     val reduceMotion = LocalReduceMotion.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val finishing = dictation.state == Dictation.State.Finishing
-    val canSend = dictation.state == Dictation.State.Listening && dictation.transcript.trim().isNotEmpty()
+    val canSend = dictation.canFinish
     val fg = if (prominent) Color.White else Theme.Text.primary
     val fgDim = if (prominent) Color.White.copy(alpha = 0.55f) else Theme.Text.secondary
     val composer = Theme.Surface.composer

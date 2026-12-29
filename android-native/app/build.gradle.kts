@@ -10,7 +10,6 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.gms.google-services")
 }
 
 // sherpa-onnx's prebuilt AAR (38.5 MB, all four ABIs) is not checked in:
@@ -36,7 +35,9 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "me.yetone.alma"
+        // Our own build, installed beside the official Alma. No google-services
+        // plugin: the push project knows only the official id, so no pushes here.
+        applicationId = "com.andrew.alma"
         minSdk = 28
         targetSdk = 36
         // Kept in step with the iOS app's MARKETING_VERSION.

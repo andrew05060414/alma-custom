@@ -85,6 +85,32 @@ private class Floats {
     fun take(): FloatArray = data.copyOf(size).also { size = 0 }
 }
 
+/** Hears the same audio as the phone's recognizer and writes better words
+ *  for it once the reader lets go ([AlmaPipe]). */
+interface Rereader {
+    /** Who it is, for the log. */
+    val name: String
+    /** How long letting go may wait for it: past it, the phone's words are sent. */
+    val limitMs: Long
+    /** Its words so far, and each time there are more: they stand in for a
+     *  recognizer that gave up. */
+    val settledSoFar: String
+    var onSettled: ((String) -> Unit)?
+    /** Its words, if they arrived after [finish] gave up. */
+    val late: String?
+    /** Seconds of audio left to read when the reader let go. */
+    val tailSeconds: Double
+    fun begin()
+    /** 16 kHz mono PCM, as the microphone reads it. Microphone thread. */
+    fun take(samples: ShortArray, count: Int)
+    /** The audio has ended: the words for all of it, or null when there are
+     *  none within [limitMs]. */
+    suspend fun finish(): String?
+    /** Why it had no words, when the reader should know. */
+    val failure: String? get() = null
+    fun stop()
+}
+
 /**
  * SenseVoice reading what the reader said, a stretch at a time: the audio
  * is cut at pauses and each finished stretch read while the reader goes
@@ -97,7 +123,10 @@ class Rescorer(
     pause: Double = 0.4,
     private val unload: () -> Unit = {},
     private val load: () -> ((FloatArray) -> String),
-) {
+) : Rereader {
+    override val name = "SenseVoice"
+    override val limitMs = AlmaPipe.DEADLINE_MS
+
     companion object {
         const val RATE = 16000
 
@@ -132,12 +161,12 @@ class Rescorer(
 
     /** Each stretch read, with all the words so far (for a recognizer
      *  that gave up: its words are these). Called on the reading thread. */
-    @Volatile var onSettled: ((String) -> Unit)? = null
+    @Volatile override var onSettled: ((String) -> Unit)? = null
 
-    val settledSoFar: String get() = synchronized(lock) { settled }
+    override val settledSoFar: String get() = synchronized(lock) { settled }
 
     /** Load the model, behind the microphone: audio gathers meanwhile. */
-    fun begin() {
+    override fun begin() {
         val before = AppMemory.footprint
         synchronized(lock) {
             began = true
@@ -161,7 +190,7 @@ class Rescorer(
     }
 
     /** 16 kHz mono PCM, as the microphone reads it. Microphone thread. */
-    fun take(samples: ShortArray, count: Int) {
+    override fun take(samples: ShortArray, count: Int) {
         if (count <= 0) return
         var sum = 0.0
         synchronized(lock) {
@@ -205,7 +234,7 @@ class Rescorer(
     /** The audio has ended: SenseVoice's words for all of it, or null when
      *  they aren't ready within [limitMs] (or the model didn't load, or
      *  heard nothing). A late answer is kept for [late]. */
-    suspend fun finish(limitMs: Long): String? {
+    override suspend fun finish(): String? {
         val rest = synchronized(lock) {
             closed = true
             tail = pending.size.toDouble() / RATE
@@ -229,12 +258,12 @@ class Rescorer(
     }
 
     /** Seconds of audio left to read when the reader let go. */
-    val tailSeconds: Double get() = synchronized(lock) { tail }
+    override val tailSeconds: Double get() = synchronized(lock) { tail }
 
     /** SenseVoice's words, if they arrived after [finish] gave up. */
-    val late: String? get() = synchronized(lock) { final }
+    override val late: String? get() = synchronized(lock) { final }
 
-    fun stop() {
+    override fun stop() {
         val wasBegun = synchronized(lock) {
             closed = true
             pending.size = 0
@@ -263,11 +292,11 @@ class Rescorer(
 
 /**
  * The Alma engine on Android 13+: the microphone read here, its audio fed
- * to the phone's recognizer (words while talking) and to SenseVoice (the
- * words sent, if ready within [DEADLINE_MS] of letting go).
+ * to the phone's recognizer (words while talking) and to SenseVoice, or
+ * the paired computer (the words sent, if ready in time after letting go).
  */
 @RequiresApi(33)
-class AlmaPipe(private val rescorer: Rescorer) : DictationPipe {
+class AlmaPipe(private val rescorer: Rereader) : DictationPipe {
     companion object {
         /** How long letting go may wait for SenseVoice beyond the
          *  recognizer's own settling: past it, the phone's words are sent. */
@@ -277,6 +306,8 @@ class AlmaPipe(private val rescorer: Rescorer) : DictationPipe {
     }
 
     private val mic = MicTap()
+    override val settleMs: Long get() = max(Dictation.SETTLE_TIMEOUT_MS, rescorer.limitMs + 1_000)
+    override val failure: String? get() = rescorer.failure
     private var recognizer: SpeechRecognizer? = null
     /** The recognizer is the phone's on-device one. */
     private var onDevice = false
@@ -385,7 +416,7 @@ class AlmaPipe(private val rescorer: Rescorer) : DictationPipe {
     private fun liveGaveUp(error: Int) {
         if (liveDead) return
         liveDead = true
-        Log.app.error("dictation: the recognizer gave up on Alma's audio (error $error); SenseVoice's words are shown")
+        Log.app.error("dictation: the recognizer gave up on Alma's audio (error $error); the words come from ${rescorer.name}")
         closeSession()
         try { recognizer?.cancel() } catch (_: Throwable) {}
         rescorer.onSettled = { words -> main.post { if (!stopped) show(joined(words)) } }
@@ -460,18 +491,18 @@ class AlmaPipe(private val rescorer: Rescorer) : DictationPipe {
             val words = withTimeoutOrNull(LIVE_SETTLE_MS) { s.await() } ?: shown
             words to (SystemClock.elapsedRealtime() - start)
         }
-        val words = rescorer.finish(DEADLINE_MS)
+        val words = rescorer.finish()
         val tail = String.format(Locale.US, "%.1f", rescorer.tailSeconds)
         if (words != null) {
             live.cancel()
-            Log.app.info("dictation: let go: SenseVoice in ${SystemClock.elapsedRealtime() - start} ms (last $tail s), sent SenseVoice's words")
+            Log.app.info("dictation: let go: ${rescorer.name} in ${SystemClock.elapsedRealtime() - start} ms (last $tail s), sent its words")
             return@coroutineScope words
         }
         val (phone, settled) = live.await()
         val late = rescorer.late
         Log.app.info(
-            "dictation: let go: SenseVoice not ready in ${SystemClock.elapsedRealtime() - start} ms (last $tail s), " +
-                "the recognizer settled in $settled ms, sent ${if (late == null) "the recognizer's" else "SenseVoice's"} words",
+            "dictation: let go: ${rescorer.name} not ready in ${SystemClock.elapsedRealtime() - start} ms (last $tail s), " +
+                "the recognizer settled in $settled ms, sent ${if (late == null) "the recognizer" else rescorer.name}'s words",
         )
         late ?: phone
     }

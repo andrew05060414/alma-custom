@@ -706,6 +706,7 @@ class AppModel private constructor(
         }
         val api = AlmaApi(b, pairing.id)
         this.api = api
+        me.yetone.alma.artifacts.ComputerSpeech.api = api
         status = ConnectionStatus.Connecting
         listFetches = ListFetches(scope)
         leadFetches = RetriedFetch(scope)
@@ -1126,6 +1127,7 @@ class AppModel private constructor(
         route = null
         road = null
         api = null
+        me.yetone.alma.artifacts.ComputerSpeech.api = null
         leaveChats()
         bots.clear()
     }

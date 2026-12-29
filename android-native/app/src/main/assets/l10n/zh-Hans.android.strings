@@ -22,6 +22,10 @@
 "Play voice message" = "播放语音消息";
 "Pause voice message" = "暂停语音消息";
 "Your phone's own recognizer, in its language. Nothing to set up." = "使用手机自带的识别器和它的语言，无需设置。";
+"Your computer" = "你的电脑";
+"The recording goes to your computer when you finish, and its own speech service writes the words. Set that up in its Settings → Voice." = "说完后录音交给电脑，由电脑上的语音服务来写字。在电脑的 设置 → 语音 里选好服务。";
+"Your computer couldn't write that down. Check its Settings → Voice, then try again." = "电脑没能听写出来。看看电脑的 设置 → 语音，再试一次。";
+"Your computer didn't answer: these are the phone's words." = "电脑没有回应，这次用的是手机识别的字。";
 "Frees %@. Voice input switches back to System until you download it again." = "释放 %@。重新下载前，语音输入会改回系统识别。";
 "No speech recognizer on this phone. SenseVoice is downloading for Alma's engine." = "手机没有系统语音识别，正在为 Alma 下载 SenseVoice。";
 "No speech recognizer on this phone. Pick Alma in Settings → Voice Input." = "手机没有系统语音识别，请在 设置 → 语音输入 中选 Alma。";
