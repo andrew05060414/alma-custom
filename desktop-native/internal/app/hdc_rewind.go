@@ -169,12 +169,16 @@ func (a *App) hdcRewindRun(s *hdcState) {
 	}
 	rw.busy, rw.err = true, ""
 	seq, b, pane, msg, mode, key := rw.seq, rw.b, rw.pane, rw.msg, rw.mode, rw.draftKey
+	was := a.ux34AgentOf(a.hdcSelection())
 	go func() {
 		// A restart of the agent on the cut session can take a while.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		res, err := b.Rewind(ctx, pane, msg, mode)
 		cancel()
 		a.update(func() {
+			if err == nil && was != nil && was.Pane == pane {
+				a.ux34SessionMoved(was.Host, was.Session, res.Session) // ux34_side_agent.go
+			}
 			if rw.seq != seq {
 				return
 			}
@@ -234,7 +238,7 @@ func (a *App) hdcRewindDialog(c *ui.Context, p *theme.Palette, s *hdcState) {
 	}
 	msgDialog(c, p, "hdc-rewind", &rw.pres, rw.open, closeIt, 480, func() {
 		g4DlgHeader(c, p, i18n.T("herdr.rewind.title", "Rewind"), "")
-		body := ui.Column(c.Key("rw-body")).Gap(6.5).Padding(0, 19.5, 3.25, 19.5)
+		body := ui.Column(c.Key("rw-body")).Gap(6.5).Padding(0, sgStep16, 3.25, sgStep16)
 		choosing := rw.msg == ""
 		pts := hdcRewindPoints(rw)
 		pt, havePt := hdcRewindPoint(rw)

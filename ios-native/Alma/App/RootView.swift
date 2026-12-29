@@ -40,7 +40,12 @@ struct RootView: View {
             } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "bots" {
                 DevBotsSurface()
             } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "settings" {
-                SettingsView()
+                SettingsView().onAppear {
+                    // ALMA_DEV_TOOL_MODE=ask|auto|bypass: the computer's default.
+                    guard let mode = ProcessInfo.processInfo.environment["ALMA_DEV_TOOL_MODE"].flatMap(ToolMode.init(rawValue:)) else { return }
+                    app.toolModes.devSeed(base: mode)
+                    app.toolModes.devSeed(ToolModes.newChat, .init(mode: mode, asks: true))
+                }
             } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "appearance" {
                 DevAppearanceSurface()
             } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "switches" {
@@ -49,6 +54,8 @@ struct RootView: View {
                 DevAnnotateSurface()
             } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "viewer" {
                 DevViewerSurface()
+            } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "toolsheet" {
+                DevToolSheetSurface()
             } else if app.pairing != nil, let link = ProcessInfo.processInfo.environment["ALMA_DEV_OPEN_LINK"].flatMap(URL.init(string:)) {
                 DevOpenLinkSurface(link: link)
             } else if app.pairing != nil, ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "computer" {
@@ -73,11 +80,11 @@ struct RootView: View {
             }
             #endif
         }
-        .foregroundStyle(Theme.Text.primary)
+        .pageInk(Theme.Text.primary)
         .background(Theme.Surface.background.ignoresSafeArea())
         // Above ThreadsView's per-computer identity, so a computer picked
         // in Settings switches under it and Settings stays where it was.
-        .sheet(isPresented: $app.settingsOpen) { SettingsView() }
+        .apartSheet(isPresented: $app.settingsOpen, stage: .settings) { SettingsView() }
         .overlay(alignment: .top) {
             ZStack(alignment: .top) {
                 ReconnectingNote()

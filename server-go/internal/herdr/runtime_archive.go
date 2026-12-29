@@ -63,7 +63,7 @@ func KeepWorkspaceParams(snapshot any, tabID string, folder string) *jsonx.Objec
 
 // keepWorkspace is keepWorkspace: opens a terminal in tabID's workspace
 // when that tab is its last, so closing it leaves the workspace listed.
-func (r *Runtime) keepWorkspace(tabID string) error {
+func (r *Runtime) keepWorkspace(tabID string, far bool) error {
 	snap := r.snapshot()
 	keep := KeepWorkspaceParams(snap, tabID, "")
 	if keep == nil {
@@ -74,7 +74,10 @@ func (r *Runtime) keepWorkspace(tabID string) error {
 		for _, w := range listWorkspaces(s) {
 			if w.id == wid {
 				if w.folder != "" {
-					keep.Set("cwd", hereDir(w.folder))
+					keep.Set("cwd", w.folder)
+					if !far {
+						keep.Set("cwd", hereDir(w.folder))
+					}
 				}
 				break
 			}
@@ -91,8 +94,8 @@ func (r *Runtime) ArchivePane(paneID string) (*jsonx.Object, error) {
 	return r.archivePane(paneID, "manual")
 }
 
-// archivePane is ArchivePane for a reason: "manual", or "auto" when Alma
-// archived a sleeping chat to free its terminal's pty (ptyroom.go).
+// archivePane is ArchivePane for a reason: "manual", or ArchivedForRoom when
+// Alma archived a sleeping chat to free its terminal (ptyroom.go).
 func (r *Runtime) archivePane(paneID, reason string) (*jsonx.Object, error) {
 	p := r.PaneSession(paneID)
 	if p == nil {
@@ -169,7 +172,7 @@ func (r *Runtime) archivePane(paneID, reason string) (*jsonx.Object, error) {
 	entry := r.Archive.Add(chat)
 	defer r.o.After(30_000, func() { r.Use.SetClosing(paneID, false) })
 	tabID := jsonx.ToString(p.Val("tab_id"))
-	err := r.keepWorkspace(tabID)
+	err := r.keepWorkspace(tabID, false)
 	if err == nil {
 		_, err = r.Calls.Call("tab.close", obj("tab_id", p.Val("tab_id")), archiveCallTimeout)
 	}
@@ -177,6 +180,9 @@ func (r *Runtime) archivePane(paneID, reason string) (*jsonx.Object, error) {
 		r.Archive.Remove(jsonx.ToString(entry.Val("id")))
 		return nil, err
 	}
+	// Off the sleeping list with its tab: left there, the chat read as open
+	// (openAsleep) and counted as a terminal held (limitAsleep).
+	r.Sleep.Remove(paneID)
 	r.Use.ForgetUse(paneID)
 	r.Hub.Kick()
 	r.ArchiveChanged()
