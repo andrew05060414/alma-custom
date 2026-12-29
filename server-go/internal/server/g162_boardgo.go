@@ -45,6 +45,9 @@ const boardNameTimeout = 30 * time.Second
 // boardGoRegister builds the board service when herdr is Go's, and serves
 // its routes (over G151's idle reader of GET /api/boards).
 func (s *Server) boardGoRegister(r *router.Registry) {
+	if s.multicaBoardRegister(r) {
+		return
+	}
 	if s.herdrRT == nil || s.herdrSvc == nil || os.Getenv(boardsNodeKey) == "1" {
 		return
 	}
@@ -85,7 +88,7 @@ func (s *Server) boardGoRegister(r *router.Registry) {
 
 // boardGoNodeEnv tells the Node child to leave boards to Go.
 func (s *Server) boardGoNodeEnv() []string {
-	if s.boards == nil {
+	if s.boards == nil && !multicaBoardOn() {
 		return nil
 	}
 	return []string{boardsGoKey + "=1"}
